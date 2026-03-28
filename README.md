@@ -87,6 +87,23 @@ The CLI accepts the following canonical algorithm names:
 The current implementation focuses on fixed-output digest algorithms. XOF-only
 families are not exposed yet.
 
+## Future Directions
+
+Some thoughts for expanding this in the future.
+
+### benchmarking
+
+Add a `--bench` flag that benchmarks and reports the speed of each algorithm.
+
+### library crate
+
+Publish an `omnihash` crate to crates.io with an API that makes sense.
+
+### verification
+
+Add a `--check` flag that can verify files against a checkfile,
+similar to the way `sha512sum --check checkfile` might work.
+
 ## License
 omnihash  
 Copyright 2026 Patrick Meade.
