@@ -20,43 +20,11 @@ use std::thread;
 
 use anyhow::{Context, Result, anyhow, bail};
 use crossbeam_channel::{Receiver, bounded};
-use md5::Md5;
-use serde::Serialize;
-use sha1::Sha1;
-use sha2::{Digest, Sha256, Sha512};
+
+use crate::algorithm::{Algorithm, StreamHasher, make_hasher};
 
 pub const DEFAULT_BUFFER_SIZE: usize = 1024 * 1024;
 const CHANNEL_DEPTH: usize = 8;
-
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, clap::ValueEnum, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Algorithm {
-    Md5,
-    Sha1,
-    Sha256,
-    Sha512,
-    Blake3,
-}
-
-impl Algorithm {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Md5 => "md5",
-            Self::Sha1 => "sha1",
-            Self::Sha256 => "sha256",
-            Self::Sha512 => "sha512",
-            Self::Blake3 => "blake3",
-        }
-    }
-}
-
-pub const ALL_ALGORITHMS: &[Algorithm] = &[
-    Algorithm::Md5,
-    Algorithm::Sha1,
-    Algorithm::Sha256,
-    Algorithm::Sha512,
-    Algorithm::Blake3,
-];
 
 #[derive(Debug)]
 enum WorkItem {
@@ -83,6 +51,10 @@ pub fn hash_stream_parallel(
 ) -> Result<HashOutput> {
     if buffer_size == 0 {
         bail!("buffer size must be greater than zero");
+    }
+
+    if algos.len() == 1 {
+        return hash_stream_single(reader, algos[0], buffer_size);
     }
 
     let mut senders = Vec::with_capacity(algos.len());
@@ -129,62 +101,53 @@ pub fn hash_stream_parallel(
         results.push(result);
     }
 
-    results.sort_by_key(|r| algorithm_sort_key(r.algorithm));
     Ok(HashOutput {
         results,
         bytes_read,
     })
 }
 
-fn algorithm_sort_key(algo: Algorithm) -> u8 {
-    match algo {
-        Algorithm::Md5 => 0,
-        Algorithm::Sha1 => 1,
-        Algorithm::Sha256 => 2,
-        Algorithm::Sha512 => 3,
-        Algorithm::Blake3 => 4,
+fn hash_stream_single(
+    reader: &mut dyn Read,
+    algo: Algorithm,
+    buffer_size: usize,
+) -> Result<HashOutput> {
+    let mut hasher = make_hasher(algo);
+    let mut buf = vec![0_u8; buffer_size];
+    let mut bytes_read = 0_u64;
+
+    loop {
+        let n = reader.read(&mut buf).context("failed to read input")?;
+        if n == 0 {
+            break;
+        }
+
+        bytes_read = bytes_read
+            .checked_add(u64::try_from(n).context("input size overflowed byte counter")?)
+            .context("input size overflowed byte counter")?;
+        hasher.update(&buf[..n]);
     }
+
+    let result = HashResult {
+        algorithm: algo,
+        hex_digest: hasher.finalize_hex(),
+    };
+
+    Ok(HashOutput {
+        results: vec![result],
+        bytes_read,
+    })
 }
 
 fn spawn_worker(algo: Algorithm, rx: Receiver<WorkItem>) -> thread::JoinHandle<Result<HashResult>> {
-    thread::spawn(move || match algo {
-        Algorithm::Md5 => run_digest_worker(algo, rx, Md5::new()),
-        Algorithm::Sha1 => run_digest_worker(algo, rx, Sha1::new()),
-        Algorithm::Sha256 => run_digest_worker(algo, rx, Sha256::new()),
-        Algorithm::Sha512 => run_digest_worker(algo, rx, Sha512::new()),
-        Algorithm::Blake3 => run_blake3_worker(algo, rx),
-    })
+    thread::spawn(move || run_hash_worker(algo, rx, make_hasher(algo)))
 }
 
-fn run_digest_worker<D>(
+fn run_hash_worker(
     algo: Algorithm,
     rx: Receiver<WorkItem>,
-    mut hasher: D,
-) -> Result<HashResult>
-where
-    D: Digest,
-{
-    while let WorkItem::Chunk(bytes) = rx
-        .recv()
-        .map_err(|_| anyhow!("input stream closed unexpectedly"))?
-    {
-        hasher.update(bytes.as_ref());
-    }
-
-    let digest = hasher.finalize();
-    let hex_digest = digest
-        .iter()
-        .map(|byte| format!("{:02x}", byte))
-        .collect::<String>();
-    Ok(HashResult {
-        algorithm: algo,
-        hex_digest,
-    })
-}
-
-fn run_blake3_worker(algo: Algorithm, rx: Receiver<WorkItem>) -> Result<HashResult> {
-    let mut hasher = blake3::Hasher::new();
-
+    mut hasher: Box<dyn StreamHasher>,
+) -> Result<HashResult> {
     while let WorkItem::Chunk(bytes) = rx
         .recv()
         .map_err(|_| anyhow!("input stream closed unexpectedly"))?
@@ -194,6 +157,6 @@ fn run_blake3_worker(algo: Algorithm, rx: Receiver<WorkItem>) -> Result<HashResu
 
     Ok(HashResult {
         algorithm: algo,
-        hex_digest: hasher.finalize().to_hex().to_string(),
+        hex_digest: hasher.finalize_hex(),
     })
 }

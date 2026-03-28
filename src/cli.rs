@@ -23,9 +23,8 @@ use anyhow::{Context, Result};
 use clap::Parser;
 use serde::Serialize;
 
-use crate::hashing::{
-    ALL_ALGORITHMS, Algorithm, DEFAULT_BUFFER_SIZE, HashOutput, hash_stream_parallel,
-};
+use crate::algorithm::{ALL_ALGORITHMS, Algorithm};
+use crate::hashing::{DEFAULT_BUFFER_SIZE, HashOutput, hash_stream_parallel};
 
 #[derive(Parser, Debug)]
 #[command(name = "omnihash")]
@@ -50,7 +49,7 @@ struct Cli {
 #[derive(Serialize)]
 struct JsonOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
-    input: Option<String>,
+    filename: Option<String>,
     size: u64,
     hashes: BTreeMap<String, String>,
 }
@@ -80,7 +79,7 @@ pub fn run() -> Result<()> {
         }
 
         let output = JsonOutput {
-            input: json_input,
+            filename: json_input,
             size: bytes_read,
             hashes,
         };
